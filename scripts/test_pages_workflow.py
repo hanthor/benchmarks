@@ -158,6 +158,24 @@ class PagesWorkflowTest(unittest.TestCase):
         self.assertIn("needs.build.outputs.silent_hives == 'true'", cond[0])
         self.assertEqual(self.job_permissions("alert-on-silent-hives"), ["permissions:", "issues: write"])
 
+    def test_every_alert_issue_body_links_the_runbook(self):
+        wf_dir = os.path.dirname(WORKFLOW)
+        found = 0
+        for name in ("pages.yml", "live-verify.yml"):
+            with open(os.path.join(wf_dir, name), encoding="utf-8") as fh:
+                steps = re.split(r"^\s+run: ", fh.read(), flags=re.M)
+            for step in steps:
+                if "gh issue create" in step:
+                    found += 1
+                    self.assertIn("runbooks/pages-deploy-failed.md", step,
+                                  name + ": an alert issue body lacks its runbook link")
+        self.assertGreaterEqual(found, 7)
+
+    def test_pricing_drift_alert_links_sync_section(self):
+        # Raw text: `block` strips `#` comments, which would cut the body at "#79".
+        raw = "\n".join(self.lines)
+        self.assertIn("Follow runbooks/pages-deploy-failed.md (Sync the price table).", raw)
+
     def test_pricing_drift_alert_wired_to_pricing_step(self):
         # Same hops as the stale alert: step id -> build output -> job `if:`.
         build = self.job("build")
