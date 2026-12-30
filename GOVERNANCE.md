@@ -26,8 +26,13 @@ These apply to every record under `data/`, whether exported by hive or written b
    may opt out of naming, even for public repos, with `benchmarks.repo_consent: false`.
 3. **Never published:** GitHub logins, prompts, agent transcripts, review finding text or file
    paths, session ids, Nous/experiment questions, secrets, private repo names.
-4. **Cost** is published as estimated USD per record. Owners who do not want absolute spend
-   visible may omit `cost.usd` and keep token counts.
+4. **Cost** is published as estimated USD per record in `cost.usd_est`, with its `cost.basis`.
+   `cost.usd` (billed USD, `basis: reported`) is a different field and is not what the site
+   publishes. Token counts are the input to the estimate (`basis: tokens_x_pricing`), so keeping
+   them still publishes an estimated spend, and a record with no cost data gets a
+   `fleet_model_median` estimate imputed at index build. There is no per-record cost opt-out.
+   Owners who do not want spend published set `benchmarks.publish: false` (rule 1) or request
+   a takedown (rule 7).
 5. **Hive identity** is a stable salted hash, `sha256("hivecommons-benchmarks/v1/" + hive id)[:16]`
    by default; a hive may ask for its salt to be rotated. Hive ids are not
    public, and the owner sees their hash in the dashboard (Settings → Benchmarks).
