@@ -92,7 +92,8 @@ attempted. The site shows the attributed-vs-imputed share next to every cost fig
   issue or a PR adding `data/<org>/<yyyy-mm>/<file>.json`. Run `scripts/build-index.sh` locally to validate.
 * **New metric or task kind:** open a [Propose a metric](https://github.com/hivecommons/benchmarks/issues/new?template=propose-metric.yml) issue.
 * **Code:** `site/` is vanilla HTML/JS, no build step. `scripts/build-index.sh` always needs `jq` and
-  `python3` (it builds the index), plus `jsonschema` (`pip install jsonschema`) for schema validation.
+  `python3` (it builds the index), plus `jsonschema` for schema validation
+  (`pip install --require-hashes -r requirements-ci.txt`, Python 3.11 or newer).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 

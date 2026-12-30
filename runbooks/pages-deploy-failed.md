@@ -202,10 +202,11 @@ because that commit usually holds the cause.
 | `Hive ports drift check` (`::warning::` lines; the step never fails the run) | hive changed its model-id resolver, model normalizer or harness list and the Python ports in `scripts/` were not synced. On nightly runs this opens the hive-ports-drift issue. | `python3 scripts/check-hive-ports-drift.py` lists the mismatching cases. Go to [Re-sync the hive ports](#re-sync-the-hive-ports). |
 | `deploy` (with `build` green) | GitHub Pages or Actions side, or the `github-pages` environment settings. | Check <https://www.githubstatus.com/>, then re-run the job. |
 
-Reproduce the build locally, the same way CI runs it:
+Reproduce the build locally, the same way CI runs it (CI uses Python 3.12; the pinned
+requirements need 3.11 or newer):
 
 ```sh
-pip install jsonschema "coverage>=7.10"
+pip install --require-hashes -r requirements-ci.txt
 python3 -m coverage run --rcfile=.coveragerc -m unittest discover -s scripts -p 'test_*.py'
 python3 -m coverage combine --rcfile=.coveragerc
 python3 -m coverage report --rcfile=.coveragerc --fail-under=90
