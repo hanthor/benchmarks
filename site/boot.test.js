@@ -175,6 +175,9 @@ test("boot: the page renders from the index the pipeline builds", async () => {
     assert.ok(el("stats").innerHTML.includes(unrankedN.toLocaleString()), "the stored-but-not-ranked count is wrong");
   }
 
+  // #187: the stats strip applies the same minimum-n gates as the table cells.
+  assert.ok(el("stats").innerHTML.includes("merged PRs with cost; needs 30"), "the stats strip does not state the cost per merged PR minimum");
+
   // Filters were filled and the meta line carries the index's own numbers.
   assert.ok(el("f-harness").children.length > 0, "the harness filter has no options");
   assert.ok(el("cost-basis").innerHTML.includes("Records by basis"), "the cost-basis section is empty");
