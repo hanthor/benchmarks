@@ -176,7 +176,20 @@ test("boot: the page renders from the index the pipeline builds", async () => {
   }
 
   // #187: the stats strip applies the same minimum-n gates as the table cells.
-  assert.ok(el("stats").innerHTML.includes("merged PRs with cost; needs 30"), "the stats strip does not state the cost per merged PR minimum");
+  // Pin the gate itself: the tile value must follow the aggregate, not just carry the label.
+  const app = require("./app.js");
+  const total = app.aggregate(app.rankedView(app.applyFilter(idx.cells, { role: "author" })), () => "all")[0];
+  const statTile = (label) => {
+    const m = el("stats").innerHTML.match(new RegExp(`<b>([^<]*)</b><span>(?:(?!</span>).)*?${label}`));
+    assert.ok(m, `no stats tile labelled ${label}`);
+    return m[1];
+  };
+  const costTile = statTile("cost per merged PR");
+  if (total.cost_merged >= app.MIN_N_COST && total.costPerMerged != null) assert.match(costTile, /^\$\d/, "cost per merged PR is hidden above its minimum n");
+  else assert.equal(costTile, "insufficient data", `cost per merged PR is shown with only ${total.cost_merged} merged PRs with cost`);
+  const mergeTile = statTile("merged \\(");
+  if (total.opened >= app.MIN_N) assert.match(mergeTile, /^\d+%$/, "merge rate is hidden above its minimum n");
+  else assert.equal(mergeTile, "insufficient data", `merge rate is shown with only ${total.opened} opened PRs`);
 
   // Filters were filled and the meta line carries the index's own numbers.
   assert.ok(el("f-harness").children.length > 0, "the harness filter has no options");
@@ -288,6 +301,23 @@ test("boot: the harness filter and the harness drill-down keep separate URL para
   assert.equal(drilled.param("drill_harness"), harness);
   assert.equal(drilled.param("harness"), null);
   assert.deepEqual([...filtered.errors, ...drilled.errors], []);
+});
+
+// #187: below the minimums the stats strip shows "insufficient data" rather than
+// a rate or cost built from a handful of PRs; at the minimums it shows the figure.
+test("boot: the stats strip gates merge rate and cost per merged PR on minimum n", async () => {
+  const tile = (el, label) => el("stats").innerHTML.match(new RegExp(`<b>([^<]*)</b><span>(?:(?!</span>).)*?${label}`))[1];
+  const cell = (opened, costMerged) => ({
+    ...index().cells.find((c) => c.role === "author" && !c.synthetic && c.canonical && rankable(c)),
+    n: opened, opened, merged: opened, cost_merged: costMerged, cost_merged_usd: costMerged * 2,
+  });
+  const base = index();
+  const thin = await boot("", { data: { ...base, cells: [cell(3, 5)] } });
+  assert.equal(tile(thin.el, "cost per merged PR"), "insufficient data", "cost per merged PR shown below the minimum n");
+  assert.equal(tile(thin.el, "merged \\("), "insufficient data", "merge rate shown below the minimum n");
+  const full = await boot("", { data: { ...base, cells: [cell(40, 40)] } });
+  assert.equal(tile(full.el, "cost per merged PR"), "$2.00");
+  assert.equal(tile(full.el, "merged \\("), "100%");
 });
 
 test("boot: an index with only synthetic records explains how to see them", async () => {
