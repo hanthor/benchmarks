@@ -18,7 +18,8 @@ test table unreadable): exit 0 there would disable the alert without anyone
 noticing.
 
 Differences the ports legitimately carry are listed in KNOWN_RESOLVE_DIFFERENCES,
-KNOWN_CANONICAL_DIFFERENCES and KNOWN_NORMALIZE_DIFFERENCES (the style of scripts/test_normalizers_agree.py):
+KNOWN_CANONICAL_DIFFERENCES and KNOWN_NORMALIZE_DIFFERENCES (the style of
+scripts/test_normalizers_agree.py):
 an unlisted mismatch is drift, a listed difference that no longer differs is
 drift, and a listed difference whose value changed is drift, so the lists
 cannot rot into a place to hide drift.
@@ -58,7 +59,7 @@ _RESOLVED_CONSTS = {"Auto": "auto", "Unknown": "unknown"}
 _ROW_WITH_PROVIDER = re.compile(r'\{"((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)", Resolved\{([^}]*)\}\}')
 _ROW_NO_PROVIDER = re.compile(r'\{"((?:[^"\\]|\\.)*)", Resolved\{([^}]*)\}\}')
 _RESOLVED_FIELD = re.compile(r"(\w+):\s*(?:\"((?:[^\"\\]|\\.)*)\"|([A-Za-z]\w*))")
-_CANONICAL_CASE = re.compile(r'"((?:[^"\\]|\\.)*)":\s*(?:"((?:[^"\\]|\\.)*)"|([A-Za-z]\w*))\s*,')
+_CANONICAL_CASE = re.compile(r'"((?:[^"\\]|\\.)*)":\s*(?:"((?:[^"\\]|\\.)*)"|([A-Za-z]\w*))\s*,?\s*$')
 _NORMALIZE_CASE = re.compile(r'"((?:[^"\\]|\\.)*)":\s*"((?:[^"\\]|\\.)*)"')
 _HARNESS_ROW = re.compile(r'"(\w+)":\s*true')
 
@@ -116,7 +117,14 @@ def parse_canonical_cases(src):
     if not m:
         raise ValueError("Canonical case table not found")
     cases = []
-    for model, lit, ident in _CANONICAL_CASE.findall(m.group(1)):
+    for line in m.group(1).splitlines():
+        line = line.strip()
+        if not line or line.startswith("//"):
+            continue
+        row = _CANONICAL_CASE.match(line)
+        if not row:
+            raise ValueError("unrecognized row in Canonical table: %r" % line)
+        model, lit, ident = row.groups()
         if ident:
             if ident not in _RESOLVED_CONSTS:
                 raise ValueError("unhandled constant %r in Canonical table" % ident)

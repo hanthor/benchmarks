@@ -128,6 +128,17 @@ class ParseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unhandled constant"):
             chp.parse_canonical_cases(src)
 
+    def test_canonical_row_without_trailing_comma_is_kept(self):
+        src = ("func TestCanonicalFoldsSpellings(t *testing.T) {\n\tcases := map[string]string{\n"
+               "\t\t\"a.\": \"a\"\n\t}\n}\n")
+        self.assertEqual(chp.parse_canonical_cases(src), [("a.", "a")])
+
+    def test_unrecognized_canonical_row_is_an_error(self):
+        src = ("func TestCanonicalFoldsSpellings(t *testing.T) {\n\tcases := map[string]string{\n"
+               "\t\t\"a\": \"b\",\n\t\tConstKey: \"c\",\n\t}\n}\n")
+        with self.assertRaisesRegex(ValueError, "unrecognized row"):
+            chp.parse_canonical_cases(src)
+
     def test_missing_resolve_table(self):
         with self.assertRaises(ValueError):
             chp.parse_resolve_cases("package modelfamily\n")

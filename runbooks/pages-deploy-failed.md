@@ -296,8 +296,8 @@ repository are stale.
 3. For a model-id difference, port the changed folding or vendor rule into
    `scripts/modelid.py` or `scripts/costlib.py` and pin the case in
    `scripts/test_modelid.py` or `scripts/test_costlib.py`. Where the port
-   legitimately diverges, record the case in `KNOWN_RESOLVE_DIFFERENCES` or
-   `KNOWN_NORMALIZE_DIFFERENCES` in `scripts/check-hive-ports-drift.py`
+   legitimately diverges, record the case in `KNOWN_RESOLVE_DIFFERENCES`,
+   `KNOWN_CANONICAL_DIFFERENCES` or `KNOWN_NORMALIZE_DIFFERENCES` in `scripts/check-hive-ports-drift.py`
    instead, with the reason, as the existing entries do.
 4. Check: `python3 scripts/check-hive-ports-drift.py --fail` exits 0, and
    `python3 -m unittest discover -s scripts -p 'test_*.py'` passes.
