@@ -168,18 +168,67 @@ class RunbookPagesDeployFailedTest(unittest.TestCase):
         self.assertIn("if: github.event_name != 'pull_request'",
                       job_body(self.pages_lines, "deploy"))
 
+    def test_rollback_confirms_the_rerun_deployed(self):
+        # #210: a re-run waits in the `pages` concurrency group, where the next
+        # push cancels it, so Rollback must warn, watch the re-run, and compare
+        # the served commit with the good run's (not with main's head).
+        _, group = block(self.pages_lines, 0, "concurrency:")
+        self.assertIn("group: ${{ github.event_name == 'pull_request' && "
+                      "format('pages-pr-{0}', github.event.pull_request.number) || 'pages' }}", group)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", group)
+        # `queue: max` would keep up to 100 pending runs and make the warning false.
+        self.assertFalse([l for l in group if l.startswith("queue:")])
+        rollback = self.runbook.split("## Rollback", 1)[1].split("\n## ", 1)[0]
+        flat = " ".join(rollback.split())
+        self.assertIn("the pending run of the `pages` concurrency group, and the next push to "
+                      "`main` cancels it", flat)
+        self.assertIn("If it ends `cancelled`, issue the same `gh run rerun` again", flat)
+        steps = ["gh run rerun <good-run-id>", "gh run watch <good-run-id>",
+                 "gh run view <good-run-id>", "| jq -r .source_commit"]
+        at = [rollback.find("\n" + s) if s.startswith("gh") else rollback.find(s) for s in steps]
+        self.assertNotIn(-1, at)
+        self.assertEqual(at, sorted(at))
+        self.assertIn("--exit-status", rollback)
+        self.assertIn("--json headSha", rollback)
+        # Detect calls `cancelled` normal; it must except the rollback re-run.
+        self.assertIn("`cancelled` there means the rollback did not deploy",
+                      " ".join(self.detect.split()))
+        # source_commit is the run's own commit, which a re-run keeps.
+        builder = read(os.path.join(REPO, "scripts", "build-index.py"))
+        self.assertIn('"source_commit": os.environ.get("GITHUB_SHA"', builder)
+
     def test_push_runs_never_check_freshness(self):
-        # Detect promises it; the freshness steps must really be schedule-only.
+        # Detect promises it for the `pages` workflow; the freshness steps must
+        # really be schedule-only.
         self.assertIn("push runs never check freshness", self.detect)
         build = job_body(self.pages_lines, "build")
         for step in ("Fleet records freshness", "Per-hive freshness"):
             self.assertIn("if: github.event_name == 'schedule'",
                           "\n".join(self.step_body(build, step)), step)
-        # Manual and pull request runs open no issue either: the failure alert
-        # runs on schedule or main pushes only.
+        # Manual and pull request runs of `pages` open no issue either: the
+        # failure alert runs on schedule or main pushes only.
         cond = [l for l in job_body(self.pages_lines, "alert-on-failure") if l.startswith("if:")]
         self.assertIn("github.event_name == 'schedule'", cond[0])
         self.assertIn("github.event_name == 'push'", cond[0])
+
+    def test_manual_live_verify_dispatch_opens_and_closes_issues(self):
+        # #214: Detect says a manually dispatched `live-verify` run opens the
+        # same issues as a scheduled one and closes them on a passing run,
+        # while the "manual runs open no issue" claim holds only for `pages`.
+        # Pin every half: the trigger, the un-gated report/recover jobs, the
+        # schedule-only alert-on-failure, and the scoped runbook sentence.
+        self.assertIn("workflow_dispatch:", "\n".join(self.live_lines))
+        for job in ("report", "recover"):
+            cond = [l for l in job_body(self.live_lines, job) if l.startswith("if:")]
+            self.assertTrue(cond, job)
+            self.assertNotIn("github.event_name", cond[0],
+                             "%s must stay un-gated: a manual dispatch opens and closes too" % job)
+        alert = [l for l in job_body(self.live_lines, "alert-on-failure") if l.startswith("if:")]
+        self.assertIn("github.event_name == 'schedule'", alert[0])
+        flat = " ".join(self.detect.split())
+        self.assertIn("In the `pages` workflow, manual and pull request runs open no issue", flat)
+        self.assertIn("a manually dispatched run opens the same issues as a scheduled one", flat)
+        self.assertIn("closes the same ones a scheduled pass closes", flat)
 
     def test_served_site_age_threshold_matches_the_workflow(self):
         # Detect says the served index is flagged "older than 26h"; the workflow
@@ -243,6 +292,38 @@ class RunbookPagesDeployFailedTest(unittest.TestCase):
         self.assertIn("- One hive never published:", self.detect)
         self.assertIn("one hive never published", "\n".join(job_body(self.pages_lines, "alert-on-silent-hives")))
 
+    def test_backfill_exit_conditions_are_pinned_to_the_script(self):
+        # #216: the Detect paragraph tells on-call what a nonzero exit from
+        # the manual backfill means before they investigate the hive itself.
+        # The script exits 1 in four cases; the runbook must name each one,
+        # so a new exit (the #179 launch-cost failure was the first to be
+        # left off the list) cannot silently strand the operator on a
+        # two-condition contract.
+        script = read(os.path.join(REPO, "scripts", "backfill-from-cluster.sh"))
+        seg = self.detect.split("manual backfill", 1)[1].split("The data cannot say", 1)[0]
+        flat = " ".join(seg.split())
+        # Each exit-1 site prints an ERROR line naming its condition; the
+        # runbook paragraph must name it too.
+        for err, claim in (
+            ("ERROR: no hive-hosted-* namespaces matched on any context",
+             "no hive-hosted-* namespace matched at all"),
+            ("ERROR: scrape incomplete, no evidence from:",
+             "a namespace matched but produced no evidence"),
+            ("ERROR $ctx/$ns: convert-evidence.py failed",
+             "`convert-evidence.py` failed for a namespace"),
+            ("ERROR: launch-cost fetch failed for:",
+             "the launch-cost fetch failed for a namespace that scraped ok"),
+        ):
+            self.assertIn(err, script, err)
+            self.assertIn(claim, flat, claim)
+        # Every exit-1 site is named above: a fifth exit fails here until
+        # the runbook lists it.
+        self.assertEqual(len(re.findall(r"^ *exit 1$", script, re.M)), 4)
+        # The launch-cost exit is the one case where the records exist: the
+        # paragraph must say so, or on-call re-scrapes a healthy hive.
+        self.assertIn("records were still written, but without attributed cost", flat)
+        self.assertIn("fleet-median", flat)
+
     def test_runbooks_readme_names_every_alert_issue(self):
         readme = read(RUNBOOKS_README)
         for title in alert_titles(self.pages_lines) | alert_titles(self.live_lines):
@@ -259,6 +340,15 @@ class RunbookPagesDeployFailedTest(unittest.TestCase):
         flat = " ".join(bullet.split())
         self.assertIn("`<id>: <path>: <message>`", flat)
         self.assertIn("Pull request runs fail instead of quarantining", flat)
+        # #221: the message names the constraint that failed, never the
+        # record's value — the runbook must say so, and validate.py must
+        # render it that way (pinned in test_validate.py) instead of passing
+        # jsonschema's err.message through, which embeds the value verbatim.
+        self.assertIn("never the record's value", flat)
+        triage = self.runbook.split("## Triage", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("the record's value stays out of the log and the issue", triage)
+        validator = read(os.path.join(REPO, "scripts", "validate.py"))
+        self.assertIn("error_message(err)", validator)
         builder = read(os.path.join(REPO, "scripts", "build-index.sh"))
         self.assertIn("FAIL_ON_QUARANTINE", builder)
         self.assertIn("--quarantine", builder)
@@ -269,6 +359,28 @@ class RunbookPagesDeployFailedTest(unittest.TestCase):
         mitigate = self.runbook.split("## Mitigate", 1)[1].split("\n## ", 1)[0]
         self.assertIn("quarantined it", mitigate)
         self.assertIn("no longer keeps `main` green", mitigate)
+
+    def test_silence_window_knobs_are_pinned_to_the_script(self):
+        # #215: the One-hive-silent case documented --dormant-days (the 30-day
+        # dormancy window) while stating the 14-day silence window as a fixed
+        # fact. Both knobs must stay documented side by side, name the
+        # constants the script defines, and --max-silent-days must carry
+        # help= so --help describes it like its siblings.
+        script = read(os.path.join(REPO, "scripts", "check-freshness.py"))
+        # The case is hard-wrapped prose; flatten it so a rewrap cannot
+        # strand a claim across lines (as the quarantine test does).
+        case = " ".join(self.detect.split("- One hive silent:", 1)[1]
+                        .split("\n- ", 1)[0].split())
+        for flag, const, days in (("--max-silent-days", "DEFAULT_MAX_SILENT_DAYS", "14"),
+                                  ("--dormant-days", "DEFAULT_DORMANT_DAYS", "30")):
+            self.assertIn('ap.add_argument("%s"' % flag, script)
+            self.assertIn("%s = " % const, script)
+            self.assertIn("`%s` changes the %s days" % (flag, days), case)
+            self.assertIn("default is `%s` in the script" % const, case)
+        # The flag's own argparse statement (up to the next add_argument)
+        # must describe the window: it was the only knob --help listed bare.
+        arg = script.split('ap.add_argument("--max-silent-days"', 1)[1]
+        self.assertIn("help=", arg.split("ap.add_argument(", 1)[0])
 
 
 if __name__ == "__main__":

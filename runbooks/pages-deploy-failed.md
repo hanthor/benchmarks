@@ -32,11 +32,13 @@ Eight issues can open on their own. Each links the run that opened it:
   run of `pages` found records under `data/` that do not match
   `schema/result.schema.json` and excluded them from `data/index.json`
   (`alert-on-quarantine`). The site deployed with the valid remainder; the
-  issue lists each quarantined record as `<id>: <path>: <message>`. A repeat
+  issue lists each quarantined record as `<id>: <path>: <message>` — the
+  message names the schema constraint that failed, never the record's value
+  (#221), so read the record itself in `data/` by id. A repeat
   run comments the current list on the open issue. Pull request runs fail
   instead of quarantining. Go to [Triage](#triage).
-- `benchmarks: no new fleet records in 24h`: the nightly scheduled run (`alert-on-stale`) or the hourly
-  `live-verify` run found the newest real fleet record more than 24 hours old.
+- `benchmarks: no new fleet records in 24h`: the nightly scheduled run (`alert-on-stale`) or an hourly or
+  manually dispatched `live-verify` run found the newest real fleet record more than 24 hours old.
   The hourly run reads the served index, so failing deploys raise this issue too,
   even though its body says the hub stopped publishing. If
   `pages: build or deploy failed`, `benchmarks: records quarantined from the
@@ -56,8 +58,8 @@ Eight issues can open on their own. Each links the run that opened it:
   published may have opted out and never agreed to appear in this
   repository's public run log. That is the one hive never published case
   below, which names them in a local run.
-- `benchmarks: live site failed verification`: the hourly `live-verify` workflow
-  could not fetch the served `https://hivecommons.dev/benchmarks/data/index.json`,
+- `benchmarks: live site failed verification`: an hourly or manually dispatched
+  `live-verify` run could not fetch the served `https://hivecommons.dev/benchmarks/data/index.json`,
   found its `generated_at` older than 26h, found a `source_commit` that is not
   on `main`, or could not fetch the served page itself
   (`https://hivecommons.dev/benchmarks/` or its `app.js`) or fetched a page that
@@ -84,7 +86,14 @@ Eight issues can open on their own. Each links the run that opened it:
   (`gh run view <run-id> --repo hivecommons/benchmarks --log-failed`) and fix
   the failing step.
 
-Manual and pull request runs open no issue, and push runs never check freshness.
+In the `pages` workflow, manual and pull request runs open no issue, and
+push runs never check freshness. `live-verify` is different: it also has a
+`workflow_dispatch` trigger, and its `report` and `recover` jobs are not
+gated on the event, so a manually dispatched run opens the same issues as a
+scheduled one and, when it passes, closes the same ones a scheduled pass
+closes. An issue pointing at a `workflow_dispatch` run is a teammate's
+manual check, not a misfired schedule. Only the monitor's own failure alert
+(`alert-on-failure`) is schedule-only.
 
 The README promises that the site lags the fleet by at most about two hours.
 Check that promise against the live index:
@@ -123,7 +132,9 @@ git ls-remote https://github.com/hivecommons/benchmarks refs/heads/main
   is listed as dormant and does not fail: the alert covers the window in
   which a broken export can still be told from a wind-down, and stops once
   there is nothing left to act on. `--dormant-days` changes the 30 days; the
-  default is `DEFAULT_DORMANT_DAYS` in the script. A dormant hive that
+  default is `DEFAULT_DORMANT_DAYS` in the script. `--max-silent-days`
+  changes the 14 days; the default is `DEFAULT_MAX_SILENT_DAYS` in the
+  script. A dormant hive that
   publishes or checks in again is fresh or idle again on the next run).
   Silent does not mean stopped. A hive publishes a record only when an agent
   opened or reviewed a PR, so a hive that is running but advisory-only,
@@ -150,9 +161,13 @@ git ls-remote https://github.com/hivecommons/benchmarks refs/heads/main
   the hub publisher ships) rather than its own spoke publisher, a failed
   scrape on the operator's machine looks identical to a silent hive. That
   script records a per-namespace outcome, prints a summary, and exits nonzero
-  when a namespace matched but produced no evidence, or when no
-  hive-hosted-* namespace matched at all — re-run it and read its
-  summary before investigating the hive itself. The data cannot say why a hive
+  in four cases: no hive-hosted-* namespace matched at all; a namespace
+  matched but produced no evidence; `convert-evidence.py` failed for a
+  namespace; or the launch-cost fetch failed for a namespace that scraped
+  ok. In the last case the hive's records were still written, but without
+  attributed cost, so committing them would silently publish fleet-median
+  cost imputations — the exit does not mean nothing was scraped. Re-run it
+  and read its summary before investigating the hive itself. The data cannot say why a hive
   went quiet, but it narrows the cause before you ask. The `--per-hive` output
   names each silent hive's recently worked
   repos (from its consented records), which gives an org member a handle
@@ -219,6 +234,8 @@ gh run list --repo hivecommons/benchmarks --workflow pages --limit 10
 
 On `push` runs, `cancelled` is normal: the `pages` concurrency group keeps
 only the newest pending run. `failure` on `push` or `schedule` is the problem.
+The exception is a run you re-ran for a [Rollback](#rollback): `cancelled` there
+means the rollback did not deploy.
 
 ## Triage
 
@@ -228,9 +245,9 @@ because that commit usually holds the cause.
 
 | Failing step | Usual cause | Next check |
 | --- | --- | --- |
-| Quarantine: `benchmarks: records quarantined from the index`, or `Build and validate index` on a pull request run, lines `<id>: <path>: <message>` | A record does not match `schema/result.schema.json`, e.g. a new field or value from a newer hive exporter. On `main` the build quarantined it and deployed the rest; on a PR it failed the check. | Find the file: `grep -rl '<id>' data/`. Check whether the schema or the publisher is wrong, then use Mitigate option 1 or 3; the quarantine clears on the next build once the records validate. |
+| Quarantine: `benchmarks: records quarantined from the index`, or `Build and validate index` on a pull request run, lines `<id>: <path>: <message>` | A record does not match `schema/result.schema.json`, e.g. a new field or value from a newer hive exporter. On `main` the build quarantined it and deployed the rest; on a PR it failed the check. The message names the failed constraint only — the record's value stays out of the log and the issue (#221). | Find the file: `grep -rl '<id>' data/`, and read the record there to see the value that failed. Check whether the schema or the publisher is wrong, then use Mitigate option 1 or 3; the quarantine clears on the next build once the records validate. |
 | `Build and validate index`, a record with no usable `id` (`?: <path>: <message>`, then `cannot be quarantined`) | The record fails validation and has no `id` to exclude it by, so the build fails rather than publish it unvalidated. | `grep -rl` for the record's other fields. Fix the publisher; a revert of the fleet commit holds no better here than anywhere else, so fix it at the source. |
-| `Build and validate index`, `duplicate record ids:` or `duplicate ids:` | The same record id appears twice and the collapse rule in `data/README.md` (same id and same hive: latest `published_at` wins) does not cover it, e.g. two different `source.hive_id` values or no `hive_id`. | `grep -rl '<id>' data/` and compare `source.hive_id` and `published_at` in each copy. |
+| `Build and validate index`, `duplicate ids: <count>`, then lines `<id>: <file> (hive_id=…, published_at=…)` | The same record id appears twice and the collapse rule in `data/README.md` (same id and same hive: latest `published_at` wins) does not cover it, e.g. two different `source.hive_id` values or no `hive_id`. | The log lists every copy of each duplicate id (first 500 ids) with its file, `source.hive_id` and `published_at` (`missing` when the record has none): compare them to see which hive or file produced the collision. |
 | `Build and validate index`, a traceback ending `<file>: not valid JSON` | That file under `data/` is not valid JSON. | Run `jq empty <file>`, then fix it at the publisher or revert the commit that added it. |
 | The dependency install (`Run pip install --quiet --require-hashes -r requirements-ci.txt`, the unnamed step before `Unit tests`), `THESE PACKAGES DO NOT MATCH THE HASHES` | A hash in `requirements-ci.txt` no longer matches what PyPI serves for the pinned version: a PyPI artifact was replaced (possible tampering — the supply-chain event the pinning exists to catch), or a Dependabot bump edited a version pin without regenerating the full `--hash` set for every file of the new version. | Do not re-pin or bypass on the spot. Compare the failing hash against that version's file digests on pypi.org and its release history: a re-uploaded artifact is a supply-chain incident to investigate (do not install the mismatched package), not a CI flake. Re-pin only from verified PyPI digests, regenerating the whole hash set for the package (`pip download <pkg>==<version> --no-deps` then `pip hash` on each wheel, or `pip-compile --generate-hashes`) and keeping `--require-hashes` in place — never drop the flag to unblock the deploy. A Dependabot bump that fails here is a bad bump: close it rather than merging it. |
 | `Unit tests` or `Site unit tests` | A code change broke a test, or dropped `scripts/` below the 90% coverage floor or `site/app.js` below the 90% line-coverage floor (the step log names the missing lines). Fleet commits do not touch code, so look at the last non-fleet commit. | Reproduce locally (see below). |
@@ -240,7 +257,7 @@ because that commit usually holds the cause.
 | `deploy` (with `build` green) | GitHub Pages or Actions side, or the `github-pages` environment settings. | Check <https://www.githubstatus.com/>, then re-run the job. |
 
 Reproduce the build locally, the same way CI runs it (CI uses Python 3.12; the pinned
-requirements need 3.11 or newer):
+requirements need 3.12 or newer):
 
 ```sh
 pip install --require-hashes -r requirements-ci.txt
@@ -358,6 +375,31 @@ gh run list --repo hivecommons/benchmarks --workflow pages --branch main --event
 gh run rerun <good-run-id> --repo hivecommons/benchmarks
 ```
 
+The re-run may never start. While another `pages` run is in progress it waits
+as the pending run of the `pages` concurrency group, and the next push to
+`main` cancels it. Fleet commits often land seconds apart, so do not assume it
+deployed. Wait for it to finish:
+
+```sh
+gh run watch <good-run-id> --repo hivecommons/benchmarks --exit-status
+```
+
+If it ends `cancelled`, issue the same `gh run rerun` again and watch it again.
+Keep the run id: a cancelled re-run no longer shows up in the
+`--status success` list above.
+
+When it ends `success`, check that the site serves the good commit. The two
+values must be equal:
+
+```sh
+gh run view <good-run-id> --repo hivecommons/benchmarks --json headSha --jq .headSha
+curl -sL https://hivecommons.dev/benchmarks/data/index.json | jq -r .source_commit
+```
+
+The rollback is in place only then. `source_commit` is the good run's commit
+here, not the `main` head. If it is a newer commit, a later push has already
+deployed over the rollback.
+
 This is temporary. The next push to `main` (at the latest the next hourly
 fleet commit) deploys `main` again. Revert the bad change on `main` with a PR
 so the fix stays.
@@ -366,7 +408,8 @@ so the fix stays.
 
 - The latest `pages` run on `main` is `success` and includes the `deploy` job.
 - The live `data/index.json` has `source_commit` equal to the `main` head
-  that deployed, and a fresh `generated_at`.
+  that deployed, and a fresh `generated_at`. After a rollback it equals the
+  good run's commit instead (see [Rollback](#rollback)).
 - The "last updated" line on the site matches `latest_published_at`, and the
   hive count and record count look plausible next to the previous deploy.
 - `benchmarks: records quarantined from the index` is closed, or open with a
@@ -406,7 +449,8 @@ silent hives and counts the never-published ones without naming them) and the
 issues `live-verify` opens for the served site (read the newest `live-verify`
 run).
 
-The hourly `live-verify` workflow closes its own two: `benchmarks: live-verify run failed`
+The hourly `live-verify` workflow (a manually dispatched run behaves the
+same) closes its own two: `benchmarks: live-verify run failed`
 once a run completes again, and `benchmarks: live site failed verification` once
 the served index and page pass. Close an issue by hand if you need it cleared
 before its recovery run (the stale and pricing issues close on the next nightly

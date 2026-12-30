@@ -38,6 +38,10 @@ import sys
 # wall-clock buckets in hours (upper bounds); last is open-ended
 WALL_BUCKETS_H = [0.25, 0.5, 1, 2, 4, 8, 24, 48, 96, 168, 336, 720]
 
+# duplicate ids listed in the log before "... and N more", the same bound
+# scripts/build-index.sh puts on the quarantine list
+MAX_DUPLICATES_LISTED = 500
+
 
 def bucket(wall_s):
     h = wall_s / 3600
@@ -48,6 +52,8 @@ def bucket(wall_s):
 
 
 def load(root):
+    """Every record under root as (path, record), so a later failure can name
+    the file a record came from."""
     recs = []
     for path in sorted(glob.glob(os.path.join(root, "**", "*.json"), recursive=True)):
         if os.path.basename(path) == "index.json":
@@ -58,12 +64,26 @@ def load(root):
             except ValueError as e:
                 # the decoder reports line and column but not which of the files
                 raise ValueError(f"{path}: not valid JSON: {e}") from e
-        recs.extend(data if isinstance(data, list) else [data])
+        recs.extend((path, r) for r in (data if isinstance(data, list) else [data]))
     return recs
 
 
 def _republish_key(r):
     return (r.get("published_at") or "", json.dumps(r, sort_keys=True))
+
+
+def _hive_id(r):
+    src = r.get("source")
+    return src.get("hive_id") if isinstance(src, dict) else None
+
+
+def observed_after_window(merged_at, published_at):
+    """True when published_at is at least 14 days after merged_at (METHODOLOGY.md section 2)."""
+    fmt = "%Y-%m-%dT%H:%M:%SZ"  # schema pins this form
+    try:
+        return dt.datetime.strptime(published_at, fmt) >= dt.datetime.strptime(merged_at, fmt) + dt.timedelta(days=14)
+    except (TypeError, ValueError):
+        return False
 
 
 def collapse_republished(recs):
@@ -73,42 +93,54 @@ def collapse_republished(recs):
     opened in one month and merged in the next lands in both month files)
     supersedes the earlier copy: the latest published_at wins, ties broken on
     the record JSON. Records without a hive_id are kept as-is so duplicate ids
-    across hives (or without one) are still rejected by main().
+    across hives (or without one) are still rejected by main(). Takes and
+    returns load()'s (path, record) pairs.
     """
     out, pos = [], {}
-    for r in recs:
-        src = r.get("source")
-        hive = src.get("hive_id") if isinstance(src, dict) else None
+    for path, r in recs:
+        hive = _hive_id(r)
         if not hive:
-            out.append(r)
+            out.append((path, r))
             continue
         k = (r.get("id"), hive)
         i = pos.get(k)
         if i is None:
             pos[k] = len(out)
-            out.append(r)
-        elif _republish_key(r) > _republish_key(out[i]):
-            out[i] = r
+            out.append((path, r))
+        elif _republish_key(r) > _republish_key(out[i][1]):
+            out[i] = (path, r)
     return out
+
+
+def report_duplicates(dupes):
+    """Print every copy of each duplicate id with the file, hive and publish
+    time it came from (#209). `dupes` maps id -> [(path, record), ...]."""
+    print(f"duplicate ids: {len(dupes)}", file=sys.stderr)
+    for rid, copies in list(dupes.items())[:MAX_DUPLICATES_LISTED]:
+        for path, r in copies:
+            print(f"{rid}: {path} (hive_id={_hive_id(r) or 'missing'}, "
+                  f"published_at={r.get('published_at') or 'missing'})", file=sys.stderr)
+    if len(dupes) > MAX_DUPLICATES_LISTED:
+        print(f"... and {len(dupes) - MAX_DUPLICATES_LISTED} more duplicate id(s)", file=sys.stderr)
 
 
 def unique_records(root, exclude=()):
     """The one record set both validation (build-index.sh) and the index use.
 
     Loads every record, collapses re-publishes and rejects duplicate ids.
-    Returns None (after reporting the ids) when duplicates remain. `exclude`
+    Returns None (after reporting every copy) when duplicates remain. `exclude`
     drops the records validation quarantined, by id, after the duplicate
     check (#181): the index never publishes a record that failed validation.
     """
-    recs = collapse_republished(load(root))
-    ids = collections.Counter(r.get("id") for r in recs)
-    dupes = [i for i, n in ids.items() if n > 1]
+    by_id = collections.defaultdict(list)
+    pairs = collapse_republished(load(root))
+    for path, r in pairs:
+        by_id[r.get("id")].append((path, r))
+    dupes = {i: copies for i, copies in by_id.items() if len(copies) > 1}
     if dupes:
-        print(f"duplicate ids: {dupes[:5]} (+{max(len(dupes)-5,0)})", file=sys.stderr)
+        report_duplicates(dupes)
         return None
-    if exclude:
-        recs = [r for r in recs if r.get("id") not in exclude]
-    return recs
+    return [r for _, r in pairs if r.get("id") not in exclude]
 
 
 def load_exclude(path):
@@ -205,7 +237,10 @@ def main():
                 c["cost_merged"] += 1
                 c["cost_merged_usd"] += cost["usd_est"]
         window_closed = out.get("pr_merged") and out.get("merged_at") and out["merged_at"] <= revert_cutoff
-        if window_closed and q.get("reverted_within_14d") in (True, False):
+        # the exporter writes false for "no revert linked yet", so false only counts when the
+        # record was published after its window closed; a recorded revert (true) always counts
+        if window_closed and (q.get("reverted_within_14d") is True
+                              or (q.get("reverted_within_14d") is False and observed_after_window(out["merged_at"], r["published_at"]))):
             c["revert_n"] += 1
             c["reverted"] += 1 if q["reverted_within_14d"] else 0
         c["interventions"] += out.get("human_interventions", 0) or 0

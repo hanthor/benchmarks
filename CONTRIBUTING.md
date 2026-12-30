@@ -20,7 +20,7 @@
   (`FAIL_ON_QUARANTINE`), so fix them before pushing. Do **not** commit `data/index.json`;
   CI generates it.
 * `scripts/build-index.sh` needs `jq` and `python3`, plus `jsonschema` for validation (`pip install --require-hashes -r requirements-ci.txt`, the pinned file CI uses).
-  The pinned set needs Python 3.11 or newer; CI runs it on 3.12 only, so use 3.12 to match CI.
+  The pinned set needs Python 3.12 or newer (rpds-py's floor; CI runs it on 3.12 only, so use 3.12 to match CI).
 * CI also runs three checks you can run locally before pushing:
   `python3 -m unittest discover -s scripts -p 'test_*.py'` (unit tests for the scripts; in CI the
   same suite runs as `python3 -m coverage run --rcfile=.coveragerc -m unittest discover -s scripts -p 'test_*.py'`
@@ -31,9 +31,12 @@
   `node --test --experimental-test-coverage --test-coverage-include=site/app.js --test-coverage-lines=90 site/*.test.js`
   with a 90% line-coverage floor over `site/app.js`; Node 18+ and python3, no other dependencies) and
   `scripts/check-no-temp-artifacts.sh` (fails if temp or scratch artifacts are committed).
+* Previewing `site/` locally: the `schema/pricing.json` links on the page only resolve in the deployed layout, where `.github/workflows/pages.yml` copies `schema/` into `_site/schema/`. Served straight from `site/`, they 404; that is expected.
 * `python3 scripts/check-freshness.py` (after `scripts/build-index.sh`) exits 1 when the newest
   real fleet record in `data/index.json` is more than 24 hours old (`--max-age-hours` to change),
-  which means the hub has stopped publishing. See
+  which means the hub has stopped publishing. With `--per-hive` it checks each hive's own newest
+  record instead and exits 1 when a hive is silent — more than 14 days without a record and no
+  recent hub check-in (`--max-silent-days` to change the 14 days). See
   [runbooks/pages-deploy-failed.md](runbooks/pages-deploy-failed.md). The hourly `live-verify`
   workflow runs the same script against the served `index.json` and opens an issue on failure.
 * Repo names appear only for public repos (owners can opt out with `benchmarks.repo_consent: false`).
