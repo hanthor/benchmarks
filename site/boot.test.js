@@ -315,6 +315,12 @@ test("boot: the stats strip gates merge rate and cost per merged PR on minimum n
   const thin = await boot("", { data: { ...base, cells: [cell(3, 5)] } });
   assert.equal(tile(thin.el, "cost per merged PR"), "insufficient data", "cost per merged PR shown below the minimum n");
   assert.equal(tile(thin.el, "merged \\("), "insufficient data", "merge rate shown below the minimum n");
+  // The boundary itself: at exactly the minimums (10 opened PRs, 30 merged PRs
+  // with cost — METHODOLOGY.md §4) the figures render, because the gates are
+  // inclusive (>=). A gate tightened to a strict > would hide them.
+  const atMin = await boot("", { data: { ...base, cells: [cell(10, 30)] } });
+  assert.equal(tile(atMin.el, "cost per merged PR"), "$2.00", "cost per merged PR hidden at exactly its minimum n");
+  assert.equal(tile(atMin.el, "merged \\("), "100%", "merge rate hidden at exactly its minimum n");
   const full = await boot("", { data: { ...base, cells: [cell(40, 40)] } });
   assert.equal(tile(full.el, "cost per merged PR"), "$2.00");
   assert.equal(tile(full.el, "merged \\("), "100%");
