@@ -32,6 +32,9 @@ def _normalize(value):
     if "[" in v:
         v = v[: v.index("[")].strip()
     v = v.strip(_QUOTES)
+    # A trailing full stop is hand-typed punctuation ("gpt-6.2-sol." is
+    # "gpt-6.2-sol"), as in hive's modelfamily.Normalize (hive#24041).
+    v = v.rstrip(".")
     return UNKNOWN if v in PLACEHOLDERS else v
 
 

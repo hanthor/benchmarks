@@ -26,6 +26,10 @@ class ResolveTest(unittest.TestCase):
         ("codex-sol-5.6-high", "unknown", ("codex-sol-5.6", "openai", "high")),
         ("kimi-k3", "moonshot", ("kimi-k3", "moonshot", "")),
         ("unknown", "unknown", ("unknown", "unknown", "")),
+        # Hand-typed trailing full stop folds away, as in hive's Normalize (hive#24041).
+        ("gpt-6.2-sol.", "", ("gpt-6.2-sol", "openai", "")),
+        ("gpt-6.2-sol...", "openai", ("gpt-6.2-sol", "openai", "")),
+        ("...", "", ("unknown", "unknown", "")),
         ("", "", ("unknown", "unknown", "")),
     ]
 

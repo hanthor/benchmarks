@@ -55,6 +55,20 @@ func TestResolveCLIAliasVendor(t *testing.T) {
 \t\t}
 \t}
 }
+
+func TestCanonicalFoldsSpellings(t *testing.T) {
+\tcases := map[string]string{
+\t\t"claude-opus-5-5":              "claude-opus-5.5",
+\t\t"":                             Unknown,
+\t\t"gpt-6.2-sol.":                 "gpt-6.2-sol",
+\t\t"qwen2.5-0.5b-instruct-gguf":   "qwen2.5-0.5b-instruct",
+\t}
+\tfor in, want := range cases {
+\t\tif got := Canonical(in); got != want {
+\t\t\tt.Errorf("Canonical(%q)=%q want %q", in, got, want)
+\t\t}
+\t}
+}
 '''
 
 PRICING_TEST = '''package tokens
@@ -87,6 +101,32 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(cases[0], ("claude-sonnet-5-5", "anthropic", ("claude-sonnet-5.5", "anthropic", "")))
         self.assertEqual(cases[2], ("auto", "unknown", ("auto", "auto", "")))  # Auto/Unknown constants resolve
         self.assertEqual(cases[4], ("fable", "", ("fable", "anthropic", "")))  # alias table rows carry no provider
+
+    def test_parse_canonical_cases(self):
+        cases = chp.parse_canonical_cases(MODELFAMILY_TEST)
+        self.assertEqual(len(cases), 4)
+        self.assertIn(("gpt-6.2-sol.", "gpt-6.2-sol"), cases)  # the fold only this table pins
+        self.assertIn(("", "unknown"), cases)  # Unknown constant resolves
+
+    def test_missing_canonical_table(self):
+        with self.assertRaises(ValueError):
+            chp.parse_canonical_cases("package modelfamily\n")
+
+    def test_missing_canonical_case_table(self):
+        src = "func TestCanonicalFoldsSpellings(t *testing.T) {\n\tx := 1\n}\n"
+        with self.assertRaisesRegex(ValueError, "case table not found"):
+            chp.parse_canonical_cases(src)
+
+    def test_empty_canonical_case_table(self):
+        src = "func TestCanonicalFoldsSpellings(t *testing.T) {\n\tcases := map[string]string{\n\t}\n}\n"
+        with self.assertRaisesRegex(ValueError, "no cases parsed"):
+            chp.parse_canonical_cases(src)
+
+    def test_unhandled_canonical_constant(self):
+        src = ("func TestCanonicalFoldsSpellings(t *testing.T) {\n\tcases := map[string]string{\n"
+               "\t\t\"x\": Weird,\n\t}\n}\n")
+        with self.assertRaisesRegex(ValueError, "unhandled constant"):
+            chp.parse_canonical_cases(src)
 
     def test_missing_resolve_table(self):
         with self.assertRaises(ValueError):
@@ -179,6 +219,40 @@ class CompareResolveTest(unittest.TestCase):
         self.assertIn("update the KNOWN_*_DIFFERENCES list", msgs)
 
 
+# The one real KNOWN_CANONICAL_DIFFERENCES row the MODELFAMILY_TEST fixture carries.
+FIXTURE_CANONICAL_KNOWN = {k: v for k, v in chp.KNOWN_CANONICAL_DIFFERENCES.items()
+                           if k == ("qwen2.5-0.5b-instruct-gguf",)}
+
+
+class CompareCanonicalTest(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch.object(chp, "KNOWN_CANONICAL_DIFFERENCES", FIXTURE_CANONICAL_KNOWN)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_in_sync_except_known_differences(self):
+        self.assertEqual(chp.compare_canonical(chp.parse_canonical_cases(MODELFAMILY_TEST)), [])
+
+    def test_trailing_dot_fold_is_ported(self):
+        # The fold only TestCanonicalFoldsSpellings pins: the port must agree,
+        # and it must not hide in the known-differences list.
+        msgs = chp.compare_canonical([("gpt-6.2-sol.", "gpt-6.2-sol")])
+        self.assertFalse([m for m in msgs if "gpt-6.2-sol" in m], msgs)
+        self.assertNotIn(("gpt-6.2-sol.",), FIXTURE_CANONICAL_KNOWN)
+        self.assertNotIn(("gpt-6.2-sol.",), chp.KNOWN_CANONICAL_DIFFERENCES)
+
+    def test_unlisted_mismatch_is_drift(self):
+        msgs = "\n".join(chp.compare_canonical([("gpt-6.2-sol.", "gpt-6.2-sol-x")]))
+        self.assertIn("canonical ('gpt-6.2-sol.',)", msgs)
+
+    def test_stale_and_changed_known_differences_are_drift(self):
+        gguf = "qwen2.5-0.5b-instruct-gguf"
+        msgs = "\n".join(chp.compare_canonical([(gguf, gguf)]))
+        self.assertIn("known difference ('%s',) no longer differs" % gguf, msgs)
+        msgs = "\n".join(chp.compare_canonical([(gguf, "other")]))
+        self.assertIn("known difference ('%s',) changed" % gguf, msgs)
+
+
 class CompareNormalizeTest(unittest.TestCase):
     def test_in_sync(self):
         self.assertEqual(chp.compare_normalize(chp.parse_normalize_cases(PRICING_TEST)), [])
@@ -221,6 +295,13 @@ class PortsMatchRepoTest(unittest.TestCase):
         enum, converter = chp.load_harness_copies()
         self.assertEqual(enum, converter)
         self.assertIn("claude", enum)
+
+    def test_known_canonical_differences_replay(self):
+        for (raw,), ((want,), (got,)) in chp.KNOWN_CANONICAL_DIFFERENCES.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(modelid.resolve(raw, "")[0], got,
+                                 "KNOWN_CANONICAL_DIFFERENCES port side is stale")
+                self.assertNotEqual(got, want)
 
     def test_known_resolve_differences_replay(self):
         for (raw, provider), (want, got) in chp.KNOWN_RESOLVE_DIFFERENCES.items():
@@ -275,6 +356,7 @@ class MainTest(unittest.TestCase):
         # resolver differences; the repo-side harness lists are pinned to
         # match, so the fixture replays green.
         with contextlib.redirect_stdout(out), \
+                mock.patch.object(chp, "KNOWN_CANONICAL_DIFFERENCES", FIXTURE_CANONICAL_KNOWN), \
                 mock.patch.object(chp, "load_harness_copies",
                                   return_value=({"agy", "claude", "codex"}, {"agy", "claude", "codex"})):
             code = chp.main(argv)
@@ -285,7 +367,7 @@ class MainTest(unittest.TestCase):
             with self.subTest(flags=flags):
                 code, out = self.run_main(flags)
                 self.assertEqual(code, 0)
-                self.assertIn("hive ports match (9 resolver cases, 2 normalizer cases, 3 harnesses)", out)
+                self.assertIn("hive ports match (9 resolver cases, 4 canonical cases, 2 normalizer cases, 3 harnesses)", out)
 
     def test_drift_exit_codes(self):
         # A harness hive has that neither repo list carries: unlisted drift.
@@ -333,6 +415,7 @@ class MainTest(unittest.TestCase):
         def fake_fetch(url):
             return sources.pop(0)
         with mock.patch.object(chp, "fetch", side_effect=fake_fetch), \
+                mock.patch.object(chp, "KNOWN_CANONICAL_DIFFERENCES", FIXTURE_CANONICAL_KNOWN), \
                 mock.patch.object(chp, "load_harness_copies",
                                   return_value=({"agy", "claude", "codex"}, {"agy", "claude", "codex"})), \
                 contextlib.redirect_stdout(io.StringIO()) as out:

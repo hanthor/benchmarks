@@ -17,8 +17,8 @@ It also exits 1 when the check can never succeed as configured (source gone,
 test table unreadable): exit 0 there would disable the alert without anyone
 noticing.
 
-Differences the ports legitimately carry are listed in KNOWN_RESOLVE_DIFFERENCES
-and KNOWN_NORMALIZE_DIFFERENCES (the style of scripts/test_normalizers_agree.py):
+Differences the ports legitimately carry are listed in KNOWN_RESOLVE_DIFFERENCES,
+KNOWN_CANONICAL_DIFFERENCES and KNOWN_NORMALIZE_DIFFERENCES (the style of scripts/test_normalizers_agree.py):
 an unlisted mismatch is drift, a listed difference that no longer differs is
 drift, and a listed difference whose value changed is drift, so the lists
 cannot rot into a place to hide drift.
@@ -58,6 +58,7 @@ _RESOLVED_CONSTS = {"Auto": "auto", "Unknown": "unknown"}
 _ROW_WITH_PROVIDER = re.compile(r'\{"((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)", Resolved\{([^}]*)\}\}')
 _ROW_NO_PROVIDER = re.compile(r'\{"((?:[^"\\]|\\.)*)", Resolved\{([^}]*)\}\}')
 _RESOLVED_FIELD = re.compile(r"(\w+):\s*(?:\"((?:[^\"\\]|\\.)*)\"|([A-Za-z]\w*))")
+_CANONICAL_CASE = re.compile(r'"((?:[^"\\]|\\.)*)":\s*(?:"((?:[^"\\]|\\.)*)"|([A-Za-z]\w*))\s*,')
 _NORMALIZE_CASE = re.compile(r'"((?:[^"\\]|\\.)*)":\s*"((?:[^"\\]|\\.)*)"')
 _HARNESS_ROW = re.compile(r'"(\w+)":\s*true')
 
@@ -103,6 +104,28 @@ def parse_resolve_cases(src):
         cases.append((_go_unescape(model), "", _resolved(fields)))
     if len(cases) == n:
         raise ValueError("no cases parsed from TestResolveCLIAliasVendor")
+    return cases
+
+
+def parse_canonical_cases(src):
+    """[(model, canonical)] from hive's TestCanonicalFoldsSpellings map
+    literal. It pins folds (trailing full stop, quantization suffix) that the
+    two Resolve tables do not, so a fold pinned only there cannot be missed."""
+    body = _func_body(src, "TestCanonicalFoldsSpellings")
+    m = re.search(r"cases := map\[string\]string\{(.*?)\n\t\}", body, re.S)
+    if not m:
+        raise ValueError("Canonical case table not found")
+    cases = []
+    for model, lit, ident in _CANONICAL_CASE.findall(m.group(1)):
+        if ident:
+            if ident not in _RESOLVED_CONSTS:
+                raise ValueError("unhandled constant %r in Canonical table" % ident)
+            want = _RESOLVED_CONSTS[ident]
+        else:
+            want = _go_unescape(lit)
+        cases.append((_go_unescape(model), want))
+    if not cases:
+        raise ValueError("no cases parsed from TestCanonicalFoldsSpellings")
     return cases
 
 
@@ -162,6 +185,30 @@ KNOWN_RESOLVE_DIFFERENCES = {
     ("flash:high", ""): (("flash", "google", "high"), ("flash", "unknown", "high")),
 }
 
+# model -> (hive canonical, port canonical) for TestCanonicalFoldsSpellings,
+# compared on the canonical id only. Same rules as KNOWN_RESOLVE_DIFFERENCES.
+KNOWN_CANONICAL_DIFFERENCES = {
+    # hive's Canonical folds a trailing quantization/format suffix; the port
+    # keeps it (same deferred divergence as the ornith entry in
+    # KNOWN_RESOLVE_DIFFERENCES: folding re-aggregates published rows).
+    ("ornith-1.5-35b-a3b-gguf-q6-k",): (("ornith-1.5-35b-a3b",), ("ornith-1.5-35b-a3b-gguf-q6-k",)),
+    ("ornith-1.5-35b-a3b-gguf",): (("ornith-1.5-35b-a3b",), ("ornith-1.5-35b-a3b-gguf",)),
+    ("ornith-1.5-35b-a3b-g6-k",): (("ornith-1.5-35b-a3b",), ("ornith-1.5-35b-a3b-g6-k",)),
+    ("ornith-1.5-35b-a3b-gguf-q4_k_m",): (("ornith-1.5-35b-a3b",), ("ornith-1.5-35b-a3b-gguf-q4-k-m",)),
+    ("ornith-1.5-35b-gguf-q6-k",): (("ornith-1.5-35b",), ("ornith-1.5-35b-gguf-q6-k",)),
+    ("qwen2.5-0.5b-instruct-gguf",): (("qwen2.5-0.5b-instruct",), ("qwen2.5-0.5b-instruct-gguf",)),
+    ("llama-3.2-3b-instruct-q8_0",): (("llama-3.2-3b-instruct",), ("llama-3.2-3b-instruct-q8-0",)),
+    # The port peels any trailing effort label (max, medium) off the id; hive
+    # keeps it when it is part of the model's name. Fixing it would
+    # re-aggregate published rows, so it is listed, not silently drifted.
+    ("gpt-5.1-codex-max",): (("gpt-5.1-codex-max",), ("gpt-5.1-codex",)),
+    ("mistral-medium",): (("mistral-medium",), ("mistral",)),
+    ("qwen4-max",): (("qwen4-max",), ("qwen4",)),
+    # hive's Canonical maps "auto" to unknown; the port's resolve() keeps the
+    # auto sentinel (an unpinned model is its own leaderboard bucket).
+    ("auto",): (("unknown",), ("auto",)),
+}
+
 # normalize_model is in sync with hive's normalizeModelID today; an entry here
 # follows the same rules as KNOWN_RESOLVE_DIFFERENCES.
 KNOWN_NORMALIZE_DIFFERENCES = {}
@@ -191,6 +238,12 @@ def _compare_cases(kind, cases, run, known):
 
 def compare_resolve(cases):
     return _compare_cases("resolve", cases, lambda c: modelid.resolve(c[0], c[1]), KNOWN_RESOLVE_DIFFERENCES)
+
+
+def compare_canonical(cases):
+    cases = [(model, (want,)) for model, want in cases]
+    return _compare_cases("canonical", cases, lambda c: (modelid.resolve(c[0], "")[0],),
+                          KNOWN_CANONICAL_DIFFERENCES)
 
 
 def compare_normalize(cases):
@@ -247,11 +300,14 @@ def main(argv=None):
         return fetch(url)
 
     try:
-        resolve_cases = parse_resolve_cases(source(MODEL_FAMILY_TEST_URL, args.modelfamily_test))
+        modelfamily_src = source(MODEL_FAMILY_TEST_URL, args.modelfamily_test)
+        resolve_cases = parse_resolve_cases(modelfamily_src)
+        canonical_cases = parse_canonical_cases(modelfamily_src)
         normalize_cases = parse_normalize_cases(source(PRICING_TEST_URL, args.pricing_test))
         harnesses = parse_known_harnesses(source(CONVERT_URL, args.convert))
         enum, converter = load_harness_copies()
         msgs = (compare_resolve(resolve_cases)
+                + compare_canonical(canonical_cases)
                 + compare_normalize(normalize_cases)
                 + compare_harnesses(harnesses, enum, converter))
     except (OSError, ValueError) as e:
@@ -261,8 +317,8 @@ def main(argv=None):
             isinstance(e, urllib.error.HTTPError) and e.code in (404, 410))
         return 1 if args.fail or (args.fail_on_drift and permanent) else 0
     if not msgs:
-        print("hive ports match (%d resolver cases, %d normalizer cases, %d harnesses)"
-              % (len(resolve_cases), len(normalize_cases), len(harnesses)))
+        print("hive ports match (%d resolver cases, %d canonical cases, %d normalizer cases, %d harnesses)"
+              % (len(resolve_cases), len(canonical_cases), len(normalize_cases), len(harnesses)))
         return 0
     for m in msgs:
         print("::warning::hive ports drift: %s" % m)
